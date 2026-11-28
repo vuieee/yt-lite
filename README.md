@@ -4,15 +4,20 @@ A lightweight, personal YouTube userscript built around a few things I wanted to
 
 It is intentionally a single-file script. No build tools, external libraries, or additional setup are required beyond a userscript manager.
 
-## Disclaimer
-
-Please read this before installing the script.
-
-1. **YouTube changes.** This relies on YouTube's player API, page structure, CSS selectors, and internal behavior. YouTube updates can break parts of the script without notice.
-2. **Ad handling is not guaranteed.** The ad-skipping and anti-adblock behavior is best-effort. It may stop working as YouTube changes its ad delivery or enforcement mechanisms.
-3. **CPU tamer trade-offs.** Short timers are batched onto animation frames while the tab is visible. This can change callback timing, so applications that depend on precise timer intervals may behave differently.
-4. **Personal project.** This is a small personal userscript, not a fully maintained browser extension or a replacement for a dedicated content blocker. Use it at your own discretion.
-5. **No automatic updates.** The script intentionally has no `@updateURL`, so an installed copy will not be automatically overwritten by an update source.
+> [!IMPORTANT]
+> ## Disclaimer
+>
+> Please read this before installing the script.
+>
+> **1. YouTube changes.** This relies on YouTube's player API, page structure, CSS selectors, and internal behavior. YouTube updates can break parts of the script without notice.
+>
+> **2. Ad handling is not guaranteed.** The ad-skipping and anti-adblock behavior is best-effort. It may stop working as YouTube changes its ad delivery or enforcement mechanisms.
+>
+> **3. CPU tamer trade-offs.** Short timers are batched onto animation frames while the tab is visible. This can change callback timing, so applications that depend on precise timer intervals may behave differently.
+>
+> **4. Personal project.** This is a small personal userscript, not a fully maintained browser extension or a replacement for a dedicated content blocker. Use it at your own discretion.
+>
+> **5. No automatic updates.** The script intentionally has no `@updateURL`, so an installed copy will not be automatically overwritten by an update source.
 
 ## Included
 
