@@ -92,13 +92,6 @@ quality: 'hd720',
 * Playback quality is subject to the quality levels YouTube makes available for a video.
 * This has not been validated across every browser, userscript manager, or YouTube layout.
 
-## Layout
-
-```text
-yt-lite/
-├── README.md
-└── yt-lite.user.js
-```
 
 ## Credits
 
