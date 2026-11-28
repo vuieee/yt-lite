@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
 // @namespace    local.yt-lite
-// @version      1.0.0
+// @version      1.0.3
 // @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, 1080p lock.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -24,8 +24,8 @@
     antiAdblock: true,   // remove the enforcement dialog and the "Experiencing interruptions?" toast
     hideFeedAds: true,   // hide "Sponsored" cards, banners and masthead ads on the home/search/watch pages
     cpuTamer: true,      // batch short timers onto animation frames (visible tab only)
-    pollMs: 250,         // how often the ad/popup check runs
-    timerMinMs: 16,      // only timers between these delays are batched;
+    pollMs: 150,         // how often the ad/popup check runs
+    timerMinMs: 50,      // only timers between these delays are batched;
     timerMaxMs: 250,     // 0ms "yield" timers are left alone so nothing gets slower
   };
 
@@ -150,7 +150,7 @@
   // Feed / banner ads (cosmetic). CSS handles the known ad containers...
   if (CONFIG.hideFeedAds) {
     const css = [
-      '#masthead-ad', '#player-ads', '.video-ads.ytp-ad-module', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
+      '#masthead-ad', '#player-ads', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
       'ytd-display-ad-renderer', 'ytd-promoted-sparkles-web-renderer', 'ytd-banner-promo-renderer',
       'ytd-statement-banner-renderer', 'yt-mealbar-promo-renderer',
       'ytd-companion-slot-renderer', 'ytd-action-companion-ad-renderer', 'ytd-ads-engagement-panel-content-renderer',
@@ -167,7 +167,7 @@
   // ...and this catches the newer "Sponsored" video-style cards by their label (English text).
   let feedTick = 0;
   function hideSponsoredCards() {
-    if (++feedTick % 4) return;   // ~once a second
+    if (++feedTick % 4) return;   // ~once every 600ms
     document.querySelectorAll('ytd-rich-item-renderer').forEach((card) => {
       if (card.style.display === 'none') return;
       const meta = card.querySelector('yt-content-metadata-view-model');
@@ -199,7 +199,9 @@
   function skipAds() {
     // Click Skip whenever it exists, even if the player isn't flagged as "ad-showing"
     const skipBtn = findSkip();
-    if (skipBtn) skipBtn.click();
+    if (skipBtn) {
+      skipBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    }
 
     const player = document.getElementById('movie_player');
     const video = $('video.html5-main-video');
@@ -208,20 +210,31 @@
     const inAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
 
     if (inAd) {
-      wasAd = true;
+      if (!wasAd) {
+        // Only capture normal speed/mute once when the first ad starts
+        keepRate = video.playbackRate === 16 ? 1 : video.playbackRate;
+        keepMuted = video.muted;
+        wasAd = true;
+      }
       video.muted = true;
       video.playbackRate = 16;
-      if (isFinite(video.duration) && video.duration > 0) {
-        video.currentTime = Math.max(0, video.duration - 0.05);
+
+      // Only seek if metadata is loaded (readyState >= 1) and video isn't already at the end
+      if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0.5) {
+        if (video.currentTime < video.duration - 0.15) {
+          video.currentTime = video.duration - 0.1;
+        }
       }
+      if (video.paused) video.play().catch(() => {});
     } else if (wasAd) {
       // ad just ended: put speed and mute state back the way they were
       wasAd = false;
       video.playbackRate = keepRate;
       video.muted = keepMuted;
+      if (video.paused) video.play().catch(() => {});
       nST(applyQuality, 300);
     } else {
-      keepRate = video.playbackRate;
+      if (video.playbackRate !== 16) keepRate = video.playbackRate;
       keepMuted = video.muted;
     }
   }
@@ -250,5 +263,11 @@
   // new video source loaded (also fires when an ad hands over to the real video)
   document.addEventListener('loadedmetadata', (e) => {
     if (e.target && e.target.tagName === 'VIDEO') nST(applyQuality, 200);
+  }, true);
+  document.addEventListener('loadeddata', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') {
+      if (CONFIG.adSkip) skipAds();
+      nST(applyQuality, 200);
+    }
   }, true);
 })();
