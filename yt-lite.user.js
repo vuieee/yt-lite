@@ -1,0 +1,254 @@
+// ==UserScript==
+// @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
+// @namespace    local.yt-lite
+// @version      1.0.0
+// @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, 1080p lock.
+// @match        https://www.youtube.com/*
+// @match        https://m.youtube.com/*
+// @exclude      https://www.youtube.com/live_chat*
+// @run-at       document-start
+// @noframes
+// @grant        none
+// ==/UserScript==
+// No @updateURL on purpose: nothing will ever overwrite any edits.
+
+(function () {
+  'use strict';
+  if (window.__YT_LITE__) return;
+  window.__YT_LITE__ = true;
+
+  // ───────────── CONFIG ─────────────
+  const CONFIG = {
+    quality: 'hd1080',   // 'hd2160' | 'hd1440' | 'hd1080' | 'hd720' | 'large' (480p) | 'auto' (off)
+    adSkip: true,        // 16x + jump-to-end on video ads, click skip buttons
+    antiAdblock: true,   // remove the enforcement dialog and the "Experiencing interruptions?" toast
+    hideFeedAds: true,   // hide "Sponsored" cards, banners and masthead ads on the home/search/watch pages
+    cpuTamer: true,      // batch short timers onto animation frames (visible tab only)
+    pollMs: 250,         // how often the ad/popup check runs
+    timerMinMs: 16,      // only timers between these delays are batched;
+    timerMaxMs: 250,     // 0ms "yield" timers are left alone so nothing gets slower
+  };
+
+  // Native timers, captured before anything is wrapped (our own code uses these)
+  const nST = window.setTimeout.bind(window);
+  const nCT = window.clearTimeout.bind(window);
+  const nSI = window.setInterval.bind(window);
+  const nCI = window.clearInterval.bind(window);
+  const nRAF = window.requestAnimationFrame.bind(window);
+
+  // ───────────── 1. CPU TAMER (rAF throttling) ─────────────
+  if (CONFIG.cpuTamer) {
+    const jobs = new Map();   // timer id -> job, so clearTimeout/clearInterval still work
+    let queue = [];
+    let scheduled = false;
+    let fallback = 0;
+
+    const flush = () => {
+      if (fallback) { nCT(fallback); fallback = 0; }
+      scheduled = false;
+      const batch = queue;
+      queue = [];
+      for (const job of batch) {
+        job.queued = false;
+        if (job.dead) continue;
+        if (job.once) jobs.delete(job.id);
+        try { job.fn.apply(window, job.args); }
+        catch (err) { nST(() => { throw err; }, 0); }  // keep normal error reporting
+      }
+    };
+
+    const enqueue = (job) => {
+      if (job.queued) return;          // interval fired twice before the frame: coalesce
+      job.queued = true;
+      queue.push(job);
+      if (!scheduled) {
+        scheduled = true;
+        nRAF(flush);
+        fallback = nST(flush, 250);    // safety net if rAF is paused
+      }
+    };
+
+    const tamable = (fn, delay) => {
+      const d = +delay || 0;
+      return typeof fn === 'function' && d >= CONFIG.timerMinMs && d <= CONFIG.timerMaxMs;
+    };
+
+    const makeJob = (fn, args, once) => ({ fn, args, once, id: 0, queued: false, dead: false });
+
+    window.setTimeout = function (fn, delay, ...args) {
+      if (!tamable(fn, delay)) return nST(fn, delay, ...args);
+      const job = makeJob(fn, args, true);
+      job.id = nST(() => {
+        if (document.hidden) { jobs.delete(job.id); fn.apply(window, args); }  // rAF doesn't run in hidden tabs
+        else enqueue(job);
+      }, delay);
+      jobs.set(job.id, job);
+      return job.id;
+    };
+
+    window.setInterval = function (fn, delay, ...args) {
+      if (!tamable(fn, delay)) return nSI(fn, delay, ...args);
+      const job = makeJob(fn, args, false);
+      job.id = nSI(() => {
+        if (document.hidden) fn.apply(window, args);
+        else enqueue(job);
+      }, delay);
+      jobs.set(job.id, job);
+      return job.id;
+    };
+
+    const cancel = (orig) => function (id) {
+      const job = jobs.get(id);
+      if (job) { job.dead = true; jobs.delete(id); }
+      return orig(id);
+    };
+    window.clearTimeout = cancel(nCT);
+    window.clearInterval = cancel(nCI);
+
+    // Tab just got hidden: run anything still waiting for a frame that won't come
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  }
+
+  // ───────────── 2. QUALITY LOCK ─────────────
+  const Q_ORDER = ['highres', 'hd2880', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+
+  function applyQuality() {
+    if (CONFIG.quality === 'auto') return;
+    const p = document.getElementById('movie_player');
+    if (!p || typeof p.getAvailableQualityLevels !== 'function') return;
+    if (p.classList.contains('ad-showing')) return;
+    const avail = p.getAvailableQualityLevels();
+    if (!avail || !avail.length) return;
+    const cap = Q_ORDER.indexOf(CONFIG.quality);
+    if (cap < 0) return;
+    // highest available level that is <= the configured quality (so 720p-only videos still work)
+    const target = Q_ORDER.find((q) => Q_ORDER.indexOf(q) >= cap && avail.includes(q));
+    if (!target) return;
+    if (typeof p.getPlaybackQuality === 'function' && p.getPlaybackQuality() === target) return;
+    if (typeof p.setPlaybackQualityRange === 'function') p.setPlaybackQualityRange(target, target);
+    if (typeof p.setPlaybackQuality === 'function') p.setPlaybackQuality(target);
+  }
+
+  // ───────────── 3. ANTI-ADBLOCK + AD SKIP ─────────────
+  const $ = (sel) => document.querySelector(sel);
+
+  function clearEnforcement() {
+    const msg = $('ytd-enforcement-message-view-model');
+    if (msg) {
+      (msg.closest('tp-yt-paper-dialog') || msg).remove();   // only the dialog, not the whole popup container
+      document.querySelectorAll('tp-yt-iron-overlay-backdrop').forEach((b) => b.remove());
+      const v = $('video.html5-main-video');
+      if (v && v.paused) v.play().catch(() => {});
+    }
+    // "Experiencing interruptions? Find out more" toast (English text)
+    document.querySelectorAll('yt-notification-action-renderer').forEach((n) => {
+      const t = n.querySelector('#text-container #text');
+      if (t && /experiencing interruptions/i.test(t.textContent)) n.remove();
+    });
+  }
+
+  // Feed / banner ads (cosmetic). CSS handles the known ad containers...
+  if (CONFIG.hideFeedAds) {
+    const css = [
+      '#masthead-ad', '#player-ads', '.video-ads.ytp-ad-module', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
+      'ytd-display-ad-renderer', 'ytd-promoted-sparkles-web-renderer', 'ytd-banner-promo-renderer',
+      'ytd-statement-banner-renderer', 'yt-mealbar-promo-renderer',
+      'ytd-companion-slot-renderer', 'ytd-action-companion-ad-renderer', 'ytd-ads-engagement-panel-content-renderer',
+      'ytd-engagement-panel-section-list-renderer[target-id*="ads"]',
+      'ytd-engagement-panel-section-list-renderer:has(ytd-ads-engagement-panel-content-renderer)',
+      'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
+      'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
+    ].join(',') + '{display:none!important}';
+    const st = document.createElement('style');
+    st.textContent = css;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  // ...and this catches the newer "Sponsored" video-style cards by their label (English text).
+  let feedTick = 0;
+  function hideSponsoredCards() {
+    if (++feedTick % 4) return;   // ~once a second
+    document.querySelectorAll('ytd-rich-item-renderer').forEach((card) => {
+      if (card.style.display === 'none') return;
+      const meta = card.querySelector('yt-content-metadata-view-model');
+      const isAd = card.querySelector('ad-badge-view-model, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer') ||
+        (meta && /^\s*sponsored\b/i.test(meta.textContent));
+      if (isAd) card.style.display = 'none';
+    });
+  }
+
+  let wasAd = false;
+  let keepRate = 1;
+  let keepMuted = false;
+
+  const SKIP_SEL = 'button.ytp-skip-ad-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
+    '.ytp-ad-skip-button, .ytp-ad-skip-button-container button, [class*="skip-or-preview"] button';
+
+  // Known class names first; otherwise any button inside the ad module whose label starts with "Skip"
+  function findSkip() {
+    const direct = $(SKIP_SEL);
+    if (direct) return direct;
+    const mod = $('.video-ads');
+    if (!mod || !mod.firstElementChild) return null;
+    for (const el of mod.querySelectorAll('button, [role="button"]')) {
+      if (/^\s*skip\b/i.test(el.getAttribute('aria-label') || el.textContent)) return el;
+    }
+    return null;
+  }
+
+  function skipAds() {
+    // Click Skip whenever it exists, even if the player isn't flagged as "ad-showing"
+    const skipBtn = findSkip();
+    if (skipBtn) skipBtn.click();
+
+    const player = document.getElementById('movie_player');
+    const video = $('video.html5-main-video');
+    if (!player || !video) return;
+
+    const inAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+
+    if (inAd) {
+      wasAd = true;
+      video.muted = true;
+      video.playbackRate = 16;
+      if (isFinite(video.duration) && video.duration > 0) {
+        video.currentTime = Math.max(0, video.duration - 0.05);
+      }
+    } else if (wasAd) {
+      // ad just ended: put speed and mute state back the way they were
+      wasAd = false;
+      video.playbackRate = keepRate;
+      video.muted = keepMuted;
+      nST(applyQuality, 300);
+    } else {
+      keepRate = video.playbackRate;
+      keepMuted = video.muted;
+    }
+  }
+
+  // React the moment the player flips to "ad-showing" instead of waiting for the next poll
+  let watchedPlayer = null;
+  function watchPlayer() {
+    const p = document.getElementById('movie_player');
+    if (!p || p === watchedPlayer) return;
+    watchedPlayer = p;
+    new MutationObserver(() => { if (CONFIG.adSkip) skipAds(); })
+      .observe(p, { attributes: true, attributeFilter: ['class'] });
+  }
+
+  nSI(() => {
+    watchPlayer();
+    if (CONFIG.antiAdblock) clearEnforcement();
+    if (CONFIG.adSkip) skipAds();
+    if (CONFIG.hideFeedAds) hideSponsoredCards();
+  }, CONFIG.pollMs);
+
+  // ───────────── 4. WIRING ─────────────
+  window.addEventListener('yt-navigate-finish', () => {
+    [300, 1200, 3000].forEach((ms) => nST(applyQuality, ms));
+  });
+  // new video source loaded (also fires when an ad hands over to the real video)
+  document.addEventListener('loadedmetadata', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') nST(applyQuality, 200);
+  }, true);
+})();
