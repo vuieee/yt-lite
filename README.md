@@ -1,9 +1,3 @@
-# YT Lite
-
-A lightweight, personal YouTube userscript built around a few things I wanted to keep simple: automatic ad skipping, anti-adblock popup cleanup, less aggressive short-timer activity, and a preferred playback quality.
-
-It is intentionally a single-file script. No build tools, external libraries, or additional setup are required beyond a userscript manager.
-
 > [!IMPORTANT]
 > ## Disclaimer
 >
@@ -18,6 +12,10 @@ It is intentionally a single-file script. No build tools, external libraries, or
 > **4. Personal project.** This is a small personal userscript, not a fully maintained browser extension or a replacement for a dedicated content blocker. Use it at your own discretion.
 >
 > **5. No automatic updates.** The script intentionally has no `@updateURL`, so an installed copy will not be automatically overwritten by an update source.
+
+A lightweight, personal YouTube userscript built around a few things I wanted to keep simple: automatic ad skipping, anti-adblock popup cleanup, less aggressive short-timer activity, and a preferred playback quality.
+
+It is intentionally a single-file script. No build tools, external libraries, or additional setup are required beyond a userscript manager.
 
 ## Included
 
