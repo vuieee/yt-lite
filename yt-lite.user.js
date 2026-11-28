@@ -1,25 +1,30 @@
 // ==UserScript==
 // @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
 // @namespace    local.yt-lite
-// @version      1.0.3
-// @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, 1080p lock.
+// @version      1.0.5
+// @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, configurable quality lock.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @exclude      https://www.youtube.com/live_chat*
 // @run-at       document-start
 // @noframes
-// @grant        none
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // ==/UserScript==
 // No @updateURL on purpose: nothing will ever overwrite any edits.
 
 (function () {
   'use strict';
-  if (window.__YT_LITE__) return;
-  window.__YT_LITE__ = true;
+  const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  if (win.__YT_LITE__) return;
+  win.__YT_LITE__ = true;
 
   // ───────────── CONFIG ─────────────
   const CONFIG = {
-    quality: 'hd1080',   // 'hd2160' | 'hd1440' | 'hd1080' | 'hd720' | 'large' (480p) | 'auto' (off)
+    quality: GM_getValue('quality', 'hd1080'), // 'hd2160' | 'hd1440' | 'hd1080' | 'hd720' | 'large' (480p) | 'auto' (off)
     adSkip: true,        // 16x + jump-to-end on video ads, click skip buttons
     antiAdblock: true,   // remove the enforcement dialog and the "Experiencing interruptions?" toast
     hideFeedAds: true,   // hide "Sponsored" cards, banners and masthead ads on the home/search/watch pages
@@ -30,11 +35,11 @@
   };
 
   // Native timers, captured before anything is wrapped (our own code uses these)
-  const nST = window.setTimeout.bind(window);
-  const nCT = window.clearTimeout.bind(window);
-  const nSI = window.setInterval.bind(window);
-  const nCI = window.clearInterval.bind(window);
-  const nRAF = window.requestAnimationFrame.bind(window);
+  const nST = win.setTimeout.bind(win);
+  const nCT = win.clearTimeout.bind(win);
+  const nSI = win.setInterval.bind(win);
+  const nCI = win.clearInterval.bind(win);
+  const nRAF = win.requestAnimationFrame.bind(win);
 
   // ───────────── 1. CPU TAMER (rAF throttling) ─────────────
   if (CONFIG.cpuTamer) {
@@ -52,7 +57,7 @@
         job.queued = false;
         if (job.dead) continue;
         if (job.once) jobs.delete(job.id);
-        try { job.fn.apply(window, job.args); }
+        try { job.fn.apply(win, job.args); }
         catch (err) { nST(() => { throw err; }, 0); }  // keep normal error reporting
       }
     };
@@ -75,22 +80,22 @@
 
     const makeJob = (fn, args, once) => ({ fn, args, once, id: 0, queued: false, dead: false });
 
-    window.setTimeout = function (fn, delay, ...args) {
+    win.setTimeout = function (fn, delay, ...args) {
       if (!tamable(fn, delay)) return nST(fn, delay, ...args);
       const job = makeJob(fn, args, true);
       job.id = nST(() => {
-        if (document.hidden) { jobs.delete(job.id); fn.apply(window, args); }  // rAF doesn't run in hidden tabs
+        if (document.hidden) { jobs.delete(job.id); fn.apply(win, args); }  // rAF doesn't run in hidden tabs
         else enqueue(job);
       }, delay);
       jobs.set(job.id, job);
       return job.id;
     };
 
-    window.setInterval = function (fn, delay, ...args) {
+    win.setInterval = function (fn, delay, ...args) {
       if (!tamable(fn, delay)) return nSI(fn, delay, ...args);
       const job = makeJob(fn, args, false);
       job.id = nSI(() => {
-        if (document.hidden) fn.apply(window, args);
+        if (document.hidden) fn.apply(win, args);
         else enqueue(job);
       }, delay);
       jobs.set(job.id, job);
@@ -102,19 +107,27 @@
       if (job) { job.dead = true; jobs.delete(id); }
       return orig(id);
     };
-    window.clearTimeout = cancel(nCT);
-    window.clearInterval = cancel(nCI);
+    win.clearTimeout = cancel(nCT);
+    win.clearInterval = cancel(nCI);
 
     // Tab just got hidden: run anything still waiting for a frame that won't come
     document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   }
 
-  // ───────────── 2. QUALITY LOCK ─────────────
+  // ───────────── 2. QUALITY LOCK + MENU ─────────────
   const Q_ORDER = ['highres', 'hd2880', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+  const QUALITY_OPTIONS = [
+    { id: 'hd2160', label: '2160p (4K)' },
+    { id: 'hd1440', label: '1440p' },
+    { id: 'hd1080', label: '1080p' },
+    { id: 'hd720',  label: '720p' },
+    { id: 'large',  label: '480p' },
+    { id: 'auto',   label: 'Auto (Off)' },
+  ];
 
   function applyQuality() {
     if (CONFIG.quality === 'auto') return;
-    const p = document.getElementById('movie_player');
+    const p = win.document.getElementById('movie_player');
     if (!p || typeof p.getAvailableQualityLevels !== 'function') return;
     if (p.classList.contains('ad-showing')) return;
     const avail = p.getAvailableQualityLevels();
@@ -128,6 +141,20 @@
     if (typeof p.setPlaybackQualityRange === 'function') p.setPlaybackQualityRange(target, target);
     if (typeof p.setPlaybackQuality === 'function') p.setPlaybackQuality(target);
   }
+
+  let menuId = null;
+  function updateMenu() {
+    if (menuId !== null) GM_unregisterMenuCommand(menuId);
+    const current = QUALITY_OPTIONS.find((q) => q.id === CONFIG.quality) || QUALITY_OPTIONS[2];
+    menuId = GM_registerMenuCommand(`Quality: ${current.label}`, () => {
+      const nextIdx = (QUALITY_OPTIONS.indexOf(current) + 1) % QUALITY_OPTIONS.length;
+      CONFIG.quality = QUALITY_OPTIONS[nextIdx].id;
+      GM_setValue('quality', CONFIG.quality);
+      updateMenu();
+      applyQuality();
+    });
+  }
+  updateMenu();
 
   // ───────────── 3. ANTI-ADBLOCK + AD SKIP ─────────────
   const $ = (sel) => document.querySelector(sel);
@@ -200,7 +227,8 @@
     // Click Skip whenever it exists, even if the player isn't flagged as "ad-showing"
     const skipBtn = findSkip();
     if (skipBtn) {
-      skipBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      skipBtn.click();
+      skipBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     }
 
     const player = document.getElementById('movie_player');
@@ -257,7 +285,7 @@
   }, CONFIG.pollMs);
 
   // ───────────── 4. WIRING ─────────────
-  window.addEventListener('yt-navigate-finish', () => {
+  win.addEventListener('yt-navigate-finish', () => {
     [300, 1200, 3000].forEach((ms) => nST(applyQuality, ms));
   });
   // new video source loaded (also fires when an ad hands over to the real video)
