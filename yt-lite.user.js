@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
 // @namespace    local.yt-lite
-// @version      1.0.5
+// @version      1.0.7
 // @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, configurable quality lock.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -29,7 +29,7 @@
     antiAdblock: true,   // remove the enforcement dialog and the "Experiencing interruptions?" toast
     hideFeedAds: true,   // hide "Sponsored" cards, banners and masthead ads on the home/search/watch pages
     cpuTamer: true,      // batch short timers onto animation frames (visible tab only)
-    pollMs: 150,         // how often the ad/popup check runs
+    pollMs: 250,         // how often the ad/popup check runs
     timerMinMs: 50,      // only timers between these delays are batched;
     timerMaxMs: 250,     // 0ms "yield" timers are left alone so nothing gets slower
   };
@@ -194,7 +194,8 @@
   // ...and this catches the newer "Sponsored" video-style cards by their label (English text).
   let feedTick = 0;
   function hideSponsoredCards() {
-    if (++feedTick % 4) return;   // ~once every 600ms
+    if (location.pathname.startsWith('/watch')) return;
+    if (++feedTick % 4) return;   // ~once a second
     document.querySelectorAll('ytd-rich-item-renderer').forEach((card) => {
       if (card.style.display === 'none') return;
       const meta = card.querySelector('yt-content-metadata-view-model');
@@ -207,29 +208,41 @@
   let wasAd = false;
   let keepRate = 1;
   let keepMuted = false;
+  let lastClickTime = 0;
 
   const SKIP_SEL = 'button.ytp-skip-ad-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
     '.ytp-ad-skip-button, .ytp-ad-skip-button-container button, [class*="skip-or-preview"] button';
 
-  // Known class names first; otherwise any button inside the ad module whose label starts with "Skip"
+  // Fast visibility check without forcing layout reflows
   function findSkip() {
-    const direct = $(SKIP_SEL);
-    if (direct) return direct;
+    for (const el of document.querySelectorAll(SKIP_SEL)) {
+      if (el.offsetParent !== null) return el;
+    }
     const mod = $('.video-ads');
     if (!mod || !mod.firstElementChild) return null;
     for (const el of mod.querySelectorAll('button, [role="button"]')) {
-      if (/^\s*skip\b/i.test(el.getAttribute('aria-label') || el.textContent)) return el;
+      if (el.offsetParent === null) continue;
+      const label = (el.getAttribute('aria-label') || el.textContent || '').trim();
+      if (/^skip(\s+ads?)?$/i.test(label)) return el;
     }
     return null;
   }
 
+  function triggerClick(el) {
+    const now = Date.now();
+    if (now - lastClickTime < 300) return;
+    lastClickTime = now;
+    const opts = { bubbles: true, cancelable: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.click();
+  }
+
   function skipAds() {
-    // Click Skip whenever it exists, even if the player isn't flagged as "ad-showing"
     const skipBtn = findSkip();
-    if (skipBtn) {
-      skipBtn.click();
-      skipBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    }
+    if (skipBtn) triggerClick(skipBtn);
 
     const player = document.getElementById('movie_player');
     const video = $('video.html5-main-video');
@@ -239,7 +252,6 @@
 
     if (inAd) {
       if (!wasAd) {
-        // Only capture normal speed/mute once when the first ad starts
         keepRate = video.playbackRate === 16 ? 1 : video.playbackRate;
         keepMuted = video.muted;
         wasAd = true;
@@ -247,19 +259,18 @@
       video.muted = true;
       video.playbackRate = 16;
 
-      // Only seek if metadata is loaded (readyState >= 1) and video isn't already at the end
-      if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0.5) {
-        if (video.currentTime < video.duration - 0.15) {
+      // Only seek if metadata is loaded and not already near the end
+      if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0.5 && !video.ended) {
+        if (video.currentTime < video.duration - 0.5) {
           video.currentTime = video.duration - 0.1;
         }
       }
-      if (video.paused) video.play().catch(() => {});
+      if (video.paused && !video.ended) video.play().catch(() => {});
     } else if (wasAd) {
-      // ad just ended: put speed and mute state back the way they were
       wasAd = false;
       video.playbackRate = keepRate;
       video.muted = keepMuted;
-      if (video.paused) video.play().catch(() => {});
+      if (video.paused && !video.ended) video.play().catch(() => {});
       nST(applyQuality, 300);
     } else {
       if (video.playbackRate !== 16) keepRate = video.playbackRate;
@@ -267,14 +278,25 @@
     }
   }
 
-  // React the moment the player flips to "ad-showing" instead of waiting for the next poll
+  // React to player class changes with a lightweight throttle to prevent loops
   let watchedPlayer = null;
+  let playerObserver = null;
+  let skipScheduled = false;
+
   function watchPlayer() {
     const p = document.getElementById('movie_player');
     if (!p || p === watchedPlayer) return;
+    if (playerObserver) playerObserver.disconnect();
     watchedPlayer = p;
-    new MutationObserver(() => { if (CONFIG.adSkip) skipAds(); })
-      .observe(p, { attributes: true, attributeFilter: ['class'] });
+    playerObserver = new MutationObserver(() => {
+      if (!CONFIG.adSkip || skipScheduled) return;
+      skipScheduled = true;
+      nST(() => {
+        skipScheduled = false;
+        skipAds();
+      }, 50);
+    });
+    playerObserver.observe(p, { attributes: true, attributeFilter: ['class'] });
   }
 
   nSI(() => {
