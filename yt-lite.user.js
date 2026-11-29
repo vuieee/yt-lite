@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
 // @namespace    local.yt-lite
-// @version      1.0.9
+// @version      1.0.10
 // @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, configurable quality lock & feed toggles.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -239,6 +239,13 @@
 
   // Feed / banner ads + toggleable Shorts / Playables / News CSS
   const cssRules = [];
+  if (CONFIG.adSkip) {
+    // Visually black out the player during the split-second ad skip (keeps Skip button clickable)
+    cssRules.push(
+      '#movie_player.ad-showing video,#movie_player.ad-interrupting video,' +
+      '#movie_player.ad-showing .video-ads,#movie_player.ad-interrupting .video-ads{opacity:0!important}'
+    );
+  }
   if (CONFIG.hideFeedAds) {
     cssRules.push([
       '#masthead-ad', '#player-ads', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
