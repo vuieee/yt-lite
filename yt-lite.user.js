@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YT Lite: 16x Ad Skip, Anti-Adblock, CPU Tamer, 1080p
 // @namespace    local.yt-lite
-// @version      1.0.7
-// @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, configurable quality lock.
+// @version      1.0.9
+// @description  Lean personal YouTube script: instant ad skip, anti-adblock popup removal, rAF timer throttling, configurable quality lock & feed toggles.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @exclude      https://www.youtube.com/live_chat*
@@ -25,6 +25,9 @@
   // ───────────── CONFIG ─────────────
   const CONFIG = {
     quality: GM_getValue('quality', 'hd1080'), // 'hd2160' | 'hd1440' | 'hd1080' | 'hd720' | 'large' (480p) | 'auto' (off)
+    hideShorts: GM_getValue('hideShorts', true),
+    hidePlayables: GM_getValue('hidePlayables', true),
+    hideNews: GM_getValue('hideNews', true),
     adSkip: true,        // 16x + jump-to-end on video ads, click skip buttons
     antiAdblock: true,   // remove the enforcement dialog and the "Experiencing interruptions?" toast
     hideFeedAds: true,   // hide "Sponsored" cards, banners and masthead ads on the home/search/watch pages
@@ -40,6 +43,42 @@
   const nSI = win.setInterval.bind(win);
   const nCI = win.clearInterval.bind(win);
   const nRAF = win.requestAnimationFrame.bind(win);
+
+  // ───────────── 0. TRUSTED CLICK PROXY (for Skip button) ─────────────
+  const TRUST_TAG = '__ytLiteTrusted';
+  if (CONFIG.adSkip) {
+    const origAdd = win.EventTarget.prototype.addEventListener;
+    const origRem = win.EventTarget.prototype.removeEventListener;
+    const wrappedMap = new WeakMap();
+
+    const makeTrustedProxy = (ev) => new Proxy(ev, {
+      get(target, prop) {
+        if (prop === 'isTrusted') return true;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    win.EventTarget.prototype.addEventListener = function (type, listener, options) {
+      if (type === 'click' && listener && (typeof listener === 'function' || typeof listener.handleEvent === 'function')) {
+        let wrapped = wrappedMap.get(listener);
+        if (!wrapped) {
+          wrapped = function (ev) {
+            const arg = (ev && ev[TRUST_TAG]) ? makeTrustedProxy(ev) : ev;
+            return typeof listener === 'function' ? listener.call(this, arg) : listener.handleEvent(arg);
+          };
+          wrappedMap.set(listener, wrapped);
+        }
+        return origAdd.call(this, type, wrapped, options);
+      }
+      return origAdd.call(this, type, listener, options);
+    };
+
+    win.EventTarget.prototype.removeEventListener = function (type, listener, options) {
+      const wrapped = (type === 'click' && listener) ? wrappedMap.get(listener) : null;
+      return origRem.call(this, type, wrapped || listener, options);
+    };
+  }
 
   // ───────────── 1. CPU TAMER (rAF throttling) ─────────────
   if (CONFIG.cpuTamer) {
@@ -142,21 +181,45 @@
     if (typeof p.setPlaybackQuality === 'function') p.setPlaybackQuality(target);
   }
 
-  let menuId = null;
+  function syncToggleClasses() {
+    const root = document.documentElement;
+    if (!root) return;
+    root.classList.toggle('ytl-no-shorts', CONFIG.hideShorts);
+    root.classList.toggle('ytl-no-playables', CONFIG.hidePlayables);
+    root.classList.toggle('ytl-no-news', CONFIG.hideNews);
+  }
+  syncToggleClasses();
+
+  let menuIds = [];
   function updateMenu() {
-    if (menuId !== null) GM_unregisterMenuCommand(menuId);
+    menuIds.forEach((id) => GM_unregisterMenuCommand(id));
+    menuIds = [];
+
     const current = QUALITY_OPTIONS.find((q) => q.id === CONFIG.quality) || QUALITY_OPTIONS[2];
-    menuId = GM_registerMenuCommand(`Quality: ${current.label}`, () => {
+    menuIds.push(GM_registerMenuCommand(`Quality: ${current.label}`, () => {
       const nextIdx = (QUALITY_OPTIONS.indexOf(current) + 1) % QUALITY_OPTIONS.length;
       CONFIG.quality = QUALITY_OPTIONS[nextIdx].id;
       GM_setValue('quality', CONFIG.quality);
       updateMenu();
       applyQuality();
-    });
+    }));
+
+    const addToggle = (label, key) => {
+      menuIds.push(GM_registerMenuCommand(`${label}: ${CONFIG[key] ? 'ON' : 'OFF'}`, () => {
+        CONFIG[key] = !CONFIG[key];
+        GM_setValue(key, CONFIG[key]);
+        syncToggleClasses();
+        updateMenu();
+      }));
+    };
+
+    addToggle('Hide Shorts', 'hideShorts');
+    addToggle('Hide Playables', 'hidePlayables');
+    addToggle('Hide News', 'hideNews');
   }
   updateMenu();
 
-  // ───────────── 3. ANTI-ADBLOCK + AD SKIP ─────────────
+  // ───────────── 3. ANTI-ADBLOCK + AD SKIP + FEED FILTERS ─────────────
   const $ = (sel) => document.querySelector(sel);
 
   function clearEnforcement() {
@@ -174,9 +237,10 @@
     });
   }
 
-  // Feed / banner ads (cosmetic). CSS handles the known ad containers...
+  // Feed / banner ads + toggleable Shorts / Playables / News CSS
+  const cssRules = [];
   if (CONFIG.hideFeedAds) {
-    const css = [
+    cssRules.push([
       '#masthead-ad', '#player-ads', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
       'ytd-display-ad-renderer', 'ytd-promoted-sparkles-web-renderer', 'ytd-banner-promo-renderer',
       'ytd-statement-banner-renderer', 'yt-mealbar-promo-renderer',
@@ -185,24 +249,71 @@
       'ytd-engagement-panel-section-list-renderer:has(ytd-ads-engagement-panel-content-renderer)',
       'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
       'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
-    ].join(',') + '{display:none!important}';
-    const st = document.createElement('style');
-    st.textContent = css;
-    (document.head || document.documentElement).appendChild(st);
+    ].join(',') + '{display:none!important}');
   }
 
-  // ...and this catches the newer "Sponsored" video-style cards by their label (English text).
+  // Shorts
+  cssRules.push([
+    'html.ytl-no-shorts ytd-reel-shelf-renderer',
+    'html.ytl-no-shorts ytd-rich-shelf-renderer[is-shorts]',
+    'html.ytl-no-shorts ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])',
+    'html.ytl-no-shorts grid-shelf-view-model:has(ytm-shorts-lockup-view-model)',
+    'html.ytl-no-shorts ytd-rich-section-renderer:has(ytm-shorts-lockup-view-model)',
+    'html.ytl-no-shorts ytd-rich-item-renderer:has(a[href^="/shorts/"])',
+    'html.ytl-no-shorts ytd-video-renderer:has(a[href^="/shorts/"])',
+    'html.ytl-no-shorts ytd-guide-entry-renderer:has(a[title="Shorts"])',
+    'html.ytl-no-shorts ytd-mini-guide-entry-renderer:has(a[title="Shorts"])',
+    'html.ytl-no-shorts ytm-reel-shelf-renderer',
+    'html.ytl-no-shorts ytm-pivot-bar-item-renderer:has(.pivot-shorts)',
+  ].join(',') + '{display:none!important}');
+
+  // Playables
+  cssRules.push([
+    'html.ytl-no-playables ytd-rich-section-renderer:has(a[href*="/playables"])',
+    'html.ytl-no-playables ytd-rich-item-renderer:has(a[href*="/playables"])',
+    'html.ytl-no-playables ytd-guide-entry-renderer:has(a[href*="/playables"])',
+    'html.ytl-no-playables [data-ytl-hide="playables"]',
+  ].join(',') + '{display:none!important}');
+
+  // News / Breaking News
+  cssRules.push([
+    'html.ytl-no-news ytd-guide-entry-renderer:has(a[title="News"])',
+    'html.ytl-no-news [data-ytl-hide="news"]',
+  ].join(',') + '{display:none!important}');
+
+  const st = document.createElement('style');
+  st.textContent = cssRules.join('\n');
+  (document.head || document.documentElement).appendChild(st);
+
+  // Catches "Sponsored" cards plus Playables / News shelves by their heading text
   let feedTick = 0;
-  function hideSponsoredCards() {
+  function cleanFeed() {
     if (location.pathname.startsWith('/watch')) return;
     if (++feedTick % 4) return;   // ~once a second
-    document.querySelectorAll('ytd-rich-item-renderer').forEach((card) => {
-      if (card.style.display === 'none') return;
-      const meta = card.querySelector('yt-content-metadata-view-model');
-      const isAd = card.querySelector('ad-badge-view-model, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer') ||
-        (meta && /^\s*sponsored\b/i.test(meta.textContent));
-      if (isAd) card.style.display = 'none';
-    });
+
+    if (CONFIG.hideFeedAds) {
+      document.querySelectorAll('ytd-rich-item-renderer').forEach((card) => {
+        if (card.style.display === 'none') return;
+        const meta = card.querySelector('yt-content-metadata-view-model');
+        const isAd = card.querySelector('ad-badge-view-model, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer') ||
+          (meta && /^\s*sponsored\b/i.test(meta.textContent));
+        if (isAd) card.style.display = 'none';
+      });
+    }
+
+    if (CONFIG.hidePlayables || CONFIG.hideNews) {
+      document.querySelectorAll('ytd-rich-section-renderer, ytd-shelf-renderer').forEach((sec) => {
+        if (sec.dataset.ytlHide) return;
+        const titleEl = sec.querySelector('#title, #title-text, h2');
+        if (!titleEl) return;
+        const text = titleEl.textContent.trim();
+        if (/^(youtube\s+)?playables$/i.test(text)) {
+          sec.dataset.ytlHide = 'playables';
+        } else if (/^(breaking\s+news|top\s+news|news)$/i.test(text)) {
+          sec.dataset.ytlHide = 'news';
+        }
+      });
+    }
   }
 
   let wasAd = false;
@@ -230,14 +341,11 @@
 
   function triggerClick(el) {
     const now = Date.now();
-    if (now - lastClickTime < 300) return;
+    if (now - lastClickTime < 400) return;
     lastClickTime = now;
-    const opts = { bubbles: true, cancelable: true };
-    el.dispatchEvent(new PointerEvent('pointerdown', opts));
-    el.dispatchEvent(new MouseEvent('mousedown', opts));
-    el.dispatchEvent(new PointerEvent('pointerup', opts));
-    el.dispatchEvent(new MouseEvent('mouseup', opts));
-    el.click();
+    const ev = new win.MouseEvent('click', { bubbles: true, cancelable: true, view: win });
+    ev[TRUST_TAG] = true;
+    el.dispatchEvent(ev);
   }
 
   function skipAds() {
@@ -303,7 +411,7 @@
     watchPlayer();
     if (CONFIG.antiAdblock) clearEnforcement();
     if (CONFIG.adSkip) skipAds();
-    if (CONFIG.hideFeedAds) hideSponsoredCards();
+    cleanFeed();
   }, CONFIG.pollMs);
 
   // ───────────── 4. WIRING ─────────────
